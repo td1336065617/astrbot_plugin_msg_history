@@ -4,6 +4,17 @@
 
 ---
 
+## [0.2.4] - 2026-12-08
+
+> 🐛 修 AstrBot 4.30+ 把页面标题显示成目录名；同时修正 astrbot_version 下限。
+
+### 🐛 修复
+- **页面标题显示成 `history`**：4.30+ 的 PluginPageService 在 `metadata.yaml` 没有 `views` 声明时，
+  直接用页面目录名当标题。已加 `views: [{name: history, title: 消息历史面板}]`。
+- **`astrbot_version` 写的是 `>=4.13.0`，但插件根本跑不了**：用了 `api/web.py` 的
+  `json_response` / `error_response` / `request` 与 `register_web_api`，这些在 4.20.0 及以前都不存在，
+  导入即失败。按实测提到 `>=4.26.0`。
+
 ## [0.2.3] - 2026-12-08
 
 > 📝 补齐 intro.md 与 menu.md：之前只有 README，插件在「插件介绍」和聚合菜单里看不到。
