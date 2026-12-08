@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>消息历史</title>
+<script src="/api/plugin/page/bridge-sdk.js"></script>
+<style>
+  :root {
+    --bg: #f6f4fb; --surface: #fff; --line: rgba(103,58,122,.12);
+    --fg-1: #35243d; --fg-2: #6a5573; --fg-3: #9a8ba4;
+    --pink: #d34f93; --ice: #38b6d4; --ok: #1f9d6b; --err: #d13a63;
+    --r-md: 12px; --r-lg: 18px;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 20px; font-size: 14px; line-height: 1.6;
+    font-family: "Noto Sans CJK SC", "Microsoft YaHei", system-ui, sans-serif;
+    color: var(--fg-1);
+    background: radial-gradient(800px 300px at 5% -10%, rgba(243,121,179,.14), transparent 60%),
+                radial-gradient(700px 280px at 98% 2%, rgba(56,182,212,.12), transparent 60%), var(--bg);
+    background-attachment: fixed;
+  }
+  .topbar { display: flex; align-items: center; gap: 12px; padding: 14px 18px;
+    background: #fff; border: 1px solid var(--line); border-radius: var(--r-lg); margin-bottom: 16px; }
+  .dot { width: 12px; height: 12px; border-radius: 50%;
+    background: linear-gradient(135deg, var(--pink), var(--ice)); }
+  .title { font-size: 18px; font-weight: 800; margin-right: auto; }
+  .pill { padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 700;
+    background: rgba(211,79,147,.1); color: var(--pink); }
+  .card { background: #fff; border: 1px solid var(--line); border-radius: var(--r-lg);
+    padding: 20px; margin-bottom: 16px; }
+  .card h2 { font-size: 15px; margin: 0 0 14px; padding-left: 10px; position: relative; }
+  .card h2::before { content: ""; position: absolute; left: 0; top: 50%; transform: translateY(-50%);
+    width: 4px; height: 15px; border-radius: 999px;
+    background: linear-gradient(180deg, var(--pink), var(--ice)); }
+  .row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+  input { font: inherit; padding: 8px 12px; min-width: 180px; border-radius: var(--r-md);
+    border: 1px solid rgba(103,58,122,.22); background: #fbf9fe; }
+  input:focus { outline: none; border-color: var(--pink); box-shadow: 0 0 0 3px rgba(211,79,147,.16); }
+  button { font: inherit; font-weight: 600; padding: 8px 16px; border-radius: var(--r-md);
+    border: 1px solid transparent; cursor: pointer; color: #fff;
+    background: linear-gradient(135deg, var(--pink), #f379b3); }
+  button.secondary { color: var(--fg-1); background: #fbf9fe; border-color: rgba(103,58,122,.22); }
+  .stats { display: flex; gap: 24px; flex-wrap: wrap; font-size: 13px; color: var(--fg-2); }
+  .stats b { color: var(--fg-1); }
+  ul.timeline { list-style: none; margin: 0; padding: 0; }
+  ul.timeline li { padding: 8px 0; border-bottom: 1px solid var(--line); font-size: 13.5px; }
+  ul.timeline li:last-child { border-bottom: none; }
+  .meta { color: var(--fg-3); font-size: 12px; margin-right: 8px; }
+  .kind { display: inline-block; padding: 0 6px; border-radius: 4px; font-size: 11px;
+    background: rgba(56,182,212,.12); color: #1c7d94; margin-right: 6px; }
+  .empty { color: var(--fg-3); font-size: 13px; }
+  #toast { position: fixed; right: 20px; bottom: 20px; display: none; max-width: 420px;
+    padding: 12px 16px; border-radius: var(--r-md); background: #ecfdf5; color: #14664a;
+    border-left: 4px solid var(--ok); box-shadow: 0 10px 30px rgba(53,36,61,.16); font-size: 13px; }
+  #toast.error { background: #fff1f4; color: #8c1c39; border-left-color: var(--err); }
+</style>
+</head>
+<body>
+<div class="topbar">
+  <span class="dot"></span>
+  <div class="title">消息历史</div>
+  <span class="pill" id="version">-</span>
+</div>
+
+<div class="card">
+  <h2>概况</h2>
+  <div class="row" style="margin-bottom:12px">
+    <input type="text" id="sessionInput" placeholder="会话 ID（如 爱莉希雅:GroupMessage:群ID）">
+    <button id="btnLoad">查询</button>
+  </div>
+  <div class="stats" id="stats"><span class="empty">填会话 ID 后查询</span></div>
+</div>
+
+<div class="card">
+  <h2>历史消息</h2>
+  <div class="row" style="margin-bottom:12px">
+    <input type="text" id="keywordInput" placeholder="关键词（可留空）">
+    <input type="number" id="daysInput" value="7" min="1" max="365" style="min-width:90px">
+    <button id="btnSearch" class="secondary">搜索</button>
+    <button id="btnRecent" class="secondary">最近 30 条</button>
+  </div>
+  <ul class="timeline" id="timeline"></ul>
+  <div class="empty" id="timelineEmpty">还没有数据</div>
+</div>
+
+<div class="card">
+  <h2>维护</h2>
+  <div class="row">
+    <button id="btnPruneOrphan" class="secondary">清理孤儿缩略图</button>
+    <button id="btnPruneOld" class="secondary">清理过期消息</button>
+  </div>
+  <div class="empty" style="margin-top:10px">
+    消息默认保留 180 天、缩略图总量上限 512MB；超过后按最旧优先清理。
+  </div>
+</div>
+
+<div id="toast"></div>
+
+<script>
+  const A = window.AstrBotPluginPage;
+  const result = document.getElementById("toast");
+  let toastTimer = null;
+
+  function show(text, isError) {
+    result.textContent = text;
+    result.className = isError ? "error" : "";
+    result.style.display = "block";
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { result.style.display = "none"; }, 4000);
+  }
+
+  function fmtTime(seconds) {
+    const d = new Date((seconds || 0) * 1000);
+    const p = (n) => String(n).padStart(2, "0");
+    return (d.getMonth() + 1) + "-" + p(d.getDate()) + " " + p(d.getHours()) + ":" + p(d.getMinutes());
+  }
+
+  function render(rows) {
+    const list = document.getElementById("timeline");
+    const empty = document.getElementById("timelineEmpty");
+    list.innerHTML = "";
+    if (!rows.length) {
+      empty.style.display = "block";
+      empty.textContent = "没有匹配的消息";
+      return;
+    }
+    empty.style.display = "none";
+    rows.forEach((row) => {
+      const li = document.createElement("li");
+      const meta = document.createElement("span");
+      meta.className = "meta";
+      meta.textContent = "#" + row.id + " " + fmtTime(row.created_at) + " " + (row.sender_name || row.sender_id || "?");
+      const kind = document.createElement("span");
+      kind.className = "kind";
+      kind.textContent = row.kind;
+      const body = document.createElement("span");
+      body.textContent = row.text || "";
+      li.appendChild(meta);
+      li.appendChild(kind);
+      li.appendChild(body);
+      list.appendChild(li);
+    });
+  }
+
+  async function loadStats() {
+    const session = document.getElementById("sessionInput").value.trim();
+    if (!session) { show("请先填会话 ID", true); return; }
+    try {
+      const data = await A.apiGet("stats", { session });
+      document.getElementById("stats").innerHTML =
+        "本会话消息：<b>" + (data.session_messages || 0) + "</b> 条　" +
+        "全库：<b>" + (data.messages || 0) + "</b> 条　" +
+        "图片资源：<b>" + (data.assets || 0) + "</b> 个　" +
+        "缩略图占用：<b>" + ((data.asset_bytes || 0) / 1048576).toFixed(1) + "</b> MB";
+    } catch (e) {
+      show("查询失败：" + (e && e.message ? e.message : e), true);
+    }
+  }
+
+  async function loadRecent() {
+    const session = document.getElementById("sessionInput").value.trim();
+    if (!session) { show("请先填会话 ID", true); return; }
+    try {
+      const data = await A.apiGet("recent", { session, limit: 30 });
+      render(data.rows || []);
+    } catch (e) {
+      show("读取失败：" + (e && e.message ? e.message : e), true);
+    }
+  }
+
+  async function loadSearch() {
+    const session = document.getElementById("sessionInput").value.trim();
+    const keyword = document.getElementById("keywordInput").value.trim();
+    const days = Number(document.getElementById("daysInput").value) || 7;
+    if (!session) { show("请先填会话 ID", true); return; }
+    if (!keyword) { show("请填关键词", true); return; }
+    try {
+      const data = await A.apiGet("search", { session, keyword, days });
+      render(data.rows || []);
+    } catch (e) {
+      show("搜索失败：" + (e && e.message ? e.message : e), true);
+    }
+  }
+
+  async function post(path, payload) {
+    try {
+      const data = await A.apiPost(path, payload);
+      show(JSON.stringify(data));
+      loadStats();
+    } catch (e) {
+      show("操作失败：" + (e && e.message ? e.message : e), true);
+    }
+  }
+
+  A.ready().then(async () => {
+    document.getElementById("btnLoad").onclick = loadStats;
+    document.getElementById("btnRecent").onclick = loadRecent;
+    document.getElementById("btnSearch").onclick = loadSearch;
+    document.getElementById("btnPruneOrphan").onclick = () =>
+      post("prune-orphan", { confirm: "orphan" });
+    document.getElementById("btnPruneOld").onclick = () =>
+      post("prune-old", { confirm: "old" });
+    try {
+      const cfg = await A.apiGet("config");
+      document.getElementById("version").textContent = "v" + (cfg.version || "?");
+    } catch (e) { /* 忽略 */ }
+  });
+</script>
+</body>
+</html>

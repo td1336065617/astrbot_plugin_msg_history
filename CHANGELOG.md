@@ -1,0 +1,45 @@
+# 更新日志
+
+格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。
+
+---
+
+## [0.1.0] - 2026-12-08
+
+> ✨ 首个版本：入站消息落库 + 5 个 agent 查询工具 + WebUI 管理页。
+
+### ✨ 新增
+- **入站落库**：文本、图片、语音都记；图片在**收到当下**取字节（官方通道给的是会过期的 CDN 链接，事后再取不可能）。
+- **图片分层存储**：长边 512 的 WebP 缩略图（约 30KB）+ sha256 精确去重 + pHash 相似去重；原图默认不存。
+- **5 个 LLM 工具**：`history_recent` / `history_search` / `history_by_sender` / `image_recall` / `image_find_similar`。
+- **会话隔离**：会话由事件推导而非模型传入，跨会话读取一律拒绝。
+- **WebUI 页**：会话查询、关键词搜索、占用统计、孤儿与过期清理。
+
+### ⚠️ 已知限制
+- 安装前的历史无法回溯（旧图片链接已失效）；超限或取图失败会留"不可回溯"记录。
+- 语音转写依赖宿主 STT；未配置时只记占位。
+- 视频与文件只记元信息。
+
+### ✅ 测试
+- **44 例**：存储 11 / 图片处理 7 / 主体 10 / Web 与页面 6 / 保留策略 4 / 审计回归 6。
+- 变异检验（8 条，全部变红）：会话隔离、图片不落资产、webchat 跳过、sys.path 注入、
+  pHash 双端还原、会话维度过滤、prune 的 fetchall、stats 受锁。
+
+### 🐛 独立审计抓到的缺陷（audit-hist，两轮）
+首轮判「需先修」7 项，复核后再补 2 项，全部已修：
+- **S1 插件加载即崩**：裸 `import image_proc`，而宿主按 `data.plugins.<dir>.main` 包路径导入、
+  插件目录不在 `sys.path`。已加 `_PLUGIN_ROOT` 注入 + `__init__.py`。
+- **S2 pHash 符号混算**：64bit 无符号值与折叠后的负数直接 XOR，20 组同图只命中 3 组、自身距离算成 1。
+- **S3 跨会话泄漏**：`image_find_similar` 扫全表 asset，A 群能拿到 B 群缩略图路径；已加会话维度过滤。
+- **S4 保留策略零调度**：方法写了但无调用点，180 天/512MB 承诺落空；已接 `initialize` 定时任务。
+- **S5 缩略图永不删**：`prune_orphan_assets` 只删 DB 行；且 `execute` 缺 `fetchall`，游标在后续 DELETE 时复位导致路径列表为空。
+- **S6 清理循环绕锁 + 只删文本**：并发下 `cannot commit`，且删 200 条文本后 `asset_bytes` 零变化仍 break。
+- **S7 配置恒为默认**：缺 `_conf_schema.json`，宿主不传 config，6 个键全部回落默认值。
+- **G3 读路径无锁**：`stats/count/get/asset_of` 裸用共享连接，并发读写实测 `InterfaceError`。
+
+### 📌 测试盲区（这次最该记的一条）
+首轮的两个严重缺陷都是**测试夹具自己掩盖**的：
+- `conftest.py` 把插件目录塞进 `sys.path`，于是「真实部署能否导入」永远测不到；
+- pHash 用例只用 16bit 小整数，永远碰不到 64bit 符号折叠。
+已补反向用例：子进程剔除 sys.path 后加载、`(1<<63)` 边界值往返。
+

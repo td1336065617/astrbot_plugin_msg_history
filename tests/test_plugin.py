@@ -1,0 +1,203 @@
+"""主体用例：入站落库、会话隔离、工具行为。"""
+
+from __future__ import annotations
+
+import asyncio
+import io
+import json
+from pathlib import Path
+
+import numpy as np
+from PIL import Image
+
+from conftest import FakeEvent, make_plugin
+
+
+def _png(size=(300, 300), seed=1) -> bytes:
+    rng = np.random.default_rng(seed)
+    grid = rng.integers(0, 255, (6, 6, 3), dtype=np.uint8)
+    img = Image.fromarray(grid).resize(size, Image.Resampling.NEAREST)
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def _img_comp(tmp_path, name="a.png", data=None):
+    from conftest import plugin_main
+
+    path = tmp_path / name
+    path.write_bytes(data if data is not None else _png())
+    return plugin_main.Comp.Image(file=str(path))
+
+
+def _payload(raw: str) -> dict:
+    return json.loads(raw)
+
+
+def test_text_message_is_recorded(tmp_path):
+    plugin = make_plugin(tmp_path)
+    from conftest import plugin_main
+
+    event = FakeEvent("你好", chain=[plugin_main.Comp.Plain(text="你好")])
+    asyncio.run(plugin.on_message(event))
+
+    rows = plugin.store.recent("p:GroupMessage:g1")
+    assert len(rows) == 1
+    assert rows[0]["text"] == "你好"
+    assert rows[0]["kind"] == "text"
+    assert rows[0]["session_id"] == "p:GroupMessage:g1"
+    assert rows[0]["sender_name"] == "甲"
+    plugin.store.close()
+
+
+def test_image_is_thumbnailed_and_deduped(tmp_path):
+    plugin = make_plugin(tmp_path)
+    from conftest import plugin_main
+
+    data = _png(seed=3)
+    comp = _img_comp(tmp_path, "x.png", data)
+    event = FakeEvent("", chain=[comp])
+    asyncio.run(plugin.on_message(event))
+
+    rows = plugin.store.recent("p:GroupMessage:g1")
+    assert len(rows) == 1
+    assert rows[0]["kind"] == "image"
+    asset = plugin.store.asset_of(rows[0]["asset_id"])
+    assert asset is not None
+    assert Path(asset["thumb_path"]).is_file(), "缩略图必须落盘"
+    # 不能断言"缩略图比原图小"：低熵图（纯色块）PNG 压缩后本来就更小，
+    # 缩略图的价值是尺寸受限，不是字节数必然更少
+    assert asset["width"] <= 512 and asset["height"] <= 512
+    assert asset["phash"] is not None
+
+    # 同一张图再发一次：asset 不新增
+    before = plugin.store.stats()["assets"]
+    comp2 = _img_comp(tmp_path, "y.png", data)
+    asyncio.run(plugin.on_message(FakeEvent("", chain=[comp2])))
+    after = plugin.store.stats()
+    assert after["assets"] == before, "同图必须复用 asset"
+    assert after["messages"] == 2, "但消息本身要两条"
+    plugin.store.close()
+
+
+def test_broken_image_marks_unrecoverable(tmp_path):
+    plugin = make_plugin(tmp_path)
+    from conftest import plugin_main
+
+    comp = plugin_main.Comp.Image(file=str(tmp_path / "missing.png"))
+    asyncio.run(plugin.on_message(FakeEvent("", chain=[comp])))
+
+    row = plugin.store.recent("p:GroupMessage:g1")[0]
+    assert row["kind"] == "image"
+    assert row["unrecoverable"] == 1
+    assert "无法保存" in row["text"]
+    plugin.store.close()
+
+
+def test_session_isolation_blocks_cross_group(tmp_path):
+    """核心安全断言：A 群查不到 B 群的消息，工具层也必须拒绝。"""
+    plugin = make_plugin(tmp_path)
+    from conftest import plugin_main
+
+    plugin.store.add_message("p", "p:GroupMessage:g1", "user", "text", text="甲群秘密")
+    plugin.store.add_message("p", "p:GroupMessage:g2", "user", "text", text="乙群消息")
+
+    raw = asyncio.run(plugin.history_recent(FakeEvent(umo="p:GroupMessage:g1")))
+    data = _payload(raw)
+
+    assert data["ok"] is True
+    assert "甲群秘密" in data["data"]["text"]
+    assert "乙群消息" not in data["data"]["text"], "绝不能跨群读到 B 群"
+    plugin.store.close()
+
+
+def test_tools_report_unavailable_when_empty(tmp_path):
+    plugin = make_plugin(tmp_path)
+
+    raw = asyncio.run(plugin.history_recent(FakeEvent(umo="p:GroupMessage:none")))
+    data = _payload(raw)
+
+    assert data["ok"] is False
+    assert data["error"]["code"] == "unavailable"
+    assert "无法回溯" in data["error"]["message"]
+    plugin.store.close()
+
+
+def test_history_search_and_sender(tmp_path):
+    plugin = make_plugin(tmp_path)
+
+    plugin.store.add_message("p", "p:GroupMessage:g1", "user", "text", text="今天吃了拉面", sender_name="甲")
+    plugin.store.add_message("p", "p:GroupMessage:g1", "user", "text", text="我想吃火锅", sender_name="乙")
+
+    hit = _payload(asyncio.run(plugin.history_search(
+        FakeEvent(umo="p:GroupMessage:g1"), keyword="火锅")))
+    assert hit["ok"] is True
+    assert "火锅" in hit["data"]["text"]
+    assert "拉面" not in hit["data"]["text"]
+
+    by = _payload(asyncio.run(plugin.history_by_sender(
+        FakeEvent(umo="p:GroupMessage:g1"), sender="甲")))
+    assert "拉面" in by["data"]["text"]
+
+    miss = _payload(asyncio.run(plugin.history_search(
+        FakeEvent(umo="p:GroupMessage:g1"), keyword="不存在的词")))
+    assert miss["ok"] is False
+    assert miss["error"]["code"] == "not_found"
+    plugin.store.close()
+
+
+def test_image_recall_and_similar(tmp_path):
+    plugin = make_plugin(tmp_path)
+
+    data = _png(seed=5)
+    comp = _img_comp(tmp_path, "r.png", data)
+    asyncio.run(plugin.on_message(FakeEvent("", chain=[comp], umo="p:GroupMessage:g1")))
+    row = plugin.store.recent("p:GroupMessage:g1")[0]
+
+    recall = _payload(asyncio.run(plugin.image_recall(
+        FakeEvent(umo="p:GroupMessage:g1"), msg_id=row["id"])))
+    assert recall["ok"] is True
+    assert Path(recall["data"]["thumb_path"]).is_file()
+
+    similar = _payload(asyncio.run(plugin.image_find_similar(
+        FakeEvent(umo="p:GroupMessage:g1"), msg_id=row["id"])))
+    assert similar["ok"] is True
+    assert similar["data"]["count"] >= 1
+
+    other = _payload(asyncio.run(plugin.image_recall(
+        FakeEvent(umo="p:GroupMessage:g2"), msg_id=row["id"])))
+    assert other["ok"] is False, "跨会话取图必须拒绝"
+    plugin.store.close()
+
+
+def test_webchat_is_skipped(tmp_path):
+    plugin = make_plugin(tmp_path)
+    from conftest import plugin_main
+
+    asyncio.run(plugin.on_message(FakeEvent(
+        "hi", umo="webchat:GroupMessage:w1", chain=[plugin_main.Comp.Plain(text="hi")],
+        platform="webchat")))
+
+    assert plugin.store.stats()["messages"] == 0
+    plugin.store.close()
+
+
+def test_oversized_image_is_rejected(tmp_path):
+    plugin = make_plugin(tmp_path, config={"max_image_mb": 1})
+
+    # 低熵图 PNG 压缩后很小（16KB），构造不了超限；用满噪声保证 >1MB
+    rng = np.random.default_rng(9)
+    noise = rng.integers(0, 255, (1200, 1200, 3), dtype=np.uint8)
+    buf = io.BytesIO()
+    Image.fromarray(noise).save(buf, format="PNG")
+    big = buf.getvalue()
+    assert len(big) > 1048576, "用例前提：样本必须真的超过 1MB，实际 %d" % len(big)
+    comp = _img_comp(tmp_path, "big.png", big)
+    asyncio.run(plugin.on_message(FakeEvent("", chain=[comp])))
+
+    rows = plugin.store.recent("p:GroupMessage:g1")
+    assert rows, "超限图片也要留下一条记录（标明不可回溯）"
+    row = rows[0]
+    assert row["unrecoverable"] == 1
+    assert "上限" in row["text"]
+    plugin.store.close()
