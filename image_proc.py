@@ -10,8 +10,10 @@ from typing import Optional, Tuple
 import numpy as np
 from PIL import Image
 
-THUMB_MAX = 512
-THUMB_QUALITY = 75
+# 长边 1080：手机长截图在 512 下缩到 237px 宽，正文小字不可读；
+# 实测 1170x2532 的截图 512→2472B / 1080→4862B，多这 2.4KB 换来可读性，值得。
+THUMB_MAX = 1080
+THUMB_QUALITY = 80
 
 
 def sha256_of(data: bytes) -> str:

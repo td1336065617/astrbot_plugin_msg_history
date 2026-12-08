@@ -24,7 +24,7 @@ import image_proc
 from history_store import HistoryStore
 
 PLUGIN_NAME = "msg_history"
-VERSION = "0.2.0"
+VERSION = "0.2.1"
 
 DEFAULTS = {
     "retention_days": 180,
@@ -395,6 +395,14 @@ class MsgHistoryPlugin(Star):
         height = asset["height"]
         thumb = asset["thumb_path"]
 
+        # 幂等：同一次事件里同一张图只发一次。LLM 一回合可能重复调用本工具，
+        # 每次都发会占用 QQ 官方同一 msg_id 的被动回复配额（审计一般 1）。
+        sent_key = "msg_history_sent_%d" % msg_id
+        try:
+            already = event.get_extra(sent_key)
+        except Exception:
+            already = None
+
         want_send = (kwargs or {}).get("send", True)
         if isinstance(want_send, str):
             want_send = want_send.strip().lower() not in ("false", "0", "no", "")
@@ -407,10 +415,22 @@ class MsgHistoryPlugin(Star):
                 "sent": False,
             })
 
+        if already:
+            return self._ok({
+                "msg_id": msg_id,
+                "sent": False,
+                "duplicate": True,
+                "note": "这次请求里已经发过这张图了，不要重复发送",
+            })
+
         try:
             await event.send(
                 MessageChain([Comp.Image.fromFileSystem(thumb)])
             )
+            try:
+                event.set_extra(sent_key, True)
+            except Exception:
+                pass
         except Exception as exc:
             logger.warning("[msg_history] 重发图片失败：%s", exc)
             return self._fail(

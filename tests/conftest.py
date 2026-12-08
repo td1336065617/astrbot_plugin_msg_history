@@ -115,9 +115,16 @@ class FakeEvent:
         self._group = group
         self._platform = platform
         self.sent = []
+        self._extra = {}
 
     async def send(self, chain):
         self.sent.append(chain)
+
+    def get_extra(self, key, default=None):
+        return self._extra.get(key, default)
+
+    def set_extra(self, key, value):
+        self._extra[key] = value
 
     def get_sender_id(self):
         return self._sender

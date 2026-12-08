@@ -67,10 +67,14 @@ def test_thumbnail_shrinks_and_keeps_aspect(tmp_path):
     big = _png((80, 120, 160), size=(2000, 1000))
     info = image_proc.process_image(big, tmp_path / "thumbs")
 
+    # 两件事都要断言：①跟随常量，调参不假失败；②有绝对下限，防止有人把它调回不可读的小尺寸。
+    # 只跟随常量时，把 THUMB_MAX 改回 512 变异仍全绿（实测），等于没守行为。
+    limit = image_proc.THUMB_MAX
     assert info is not None
-    assert info["width"] <= 512 and info["height"] <= 512
-    assert info["width"] == 512, "长边应缩到 512"
-    assert info["height"] == 256, "必须保持宽高比"
+    assert info["width"] <= limit and info["height"] <= limit
+    assert info["width"] == limit, "长边应缩到 %d" % limit
+    assert info["height"] == limit // 2, "必须保持 2:1 宽高比"
+    assert limit >= 1024, "长边不得低于 1024：512 下手机截图正文不可读"
     assert info["bytes"] < info["orig_bytes"], "缩略图必须比原图小"
     assert Path(info["thumb_path"]).is_file()
 

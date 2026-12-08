@@ -161,6 +161,10 @@ def test_image_recall_and_similar(tmp_path):
     assert recall["data"]["sent"] is True
     assert len(ev.sent) == 1, "默认应把图片发出去"
     assert len(ev.sent[0].chain) == 1
+    # 必须断言"发的是图片"：把 Image 换成 Plain 时原用例 52 条全绿（审计一般 2）
+    sent_comp = ev.sent[0].chain[0]
+    assert type(sent_comp).__name__ == "Image", "发出去的必须是 Image，实际 %s" % type(sent_comp).__name__
+    assert str(getattr(sent_comp, "file", "")).startswith("file://"), "应以 file:// URI 传入"
 
     # send=False 时只回路径，不发送
     ev2 = FakeEvent(umo="p:GroupMessage:g1")
@@ -251,4 +255,29 @@ def test_image_recall_send_string_false_is_parsed(tmp_path):
 
     assert result["data"]["sent"] is False
     assert ev.sent == []
+    plugin.store.close()
+
+def test_image_recall_is_idempotent_per_event(tmp_path):
+    """审计一般 1：同一事件里重复调用不能重复发图（会吃满被动回复配额）。"""
+    plugin = make_plugin(tmp_path)
+
+    comp = _img_comp(tmp_path, "i.png", _png(seed=21))
+    asyncio.run(plugin.on_message(FakeEvent("", chain=[comp], umo="p:GroupMessage:g1")))
+    row = plugin.store.recent("p:GroupMessage:g1")[0]
+
+    ev = FakeEvent(umo="p:GroupMessage:g1")
+    first = _payload(asyncio.run(plugin.image_recall(ev, msg_id=row["id"])))
+    second = _payload(asyncio.run(plugin.image_recall(ev, msg_id=row["id"])))
+    third = _payload(asyncio.run(plugin.image_recall(ev, msg_id=row["id"])))
+
+    assert first["data"]["sent"] is True
+    assert second["data"]["sent"] is False
+    assert second["data"]["duplicate"] is True
+    assert third["data"]["duplicate"] is True
+    assert len(ev.sent) == 1, "同一事件只应发一次，实际 %d 次" % len(ev.sent)
+
+    # 换一个事件（新的一轮）应能再发
+    ev2 = FakeEvent(umo="p:GroupMessage:g1")
+    again = _payload(asyncio.run(plugin.image_recall(ev2, msg_id=row["id"])))
+    assert again["data"]["sent"] is True, "新的请求应能再次发送"
     plugin.store.close()

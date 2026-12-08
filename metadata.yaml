@@ -1,7 +1,7 @@
 name: msg_history
 display_name: 消息历史
 desc: 给 agent 提供可查询的本地消息历史（文本 / 图片缩略图 / 语音转写），弥补官方通道无法回溯的问题。
-version: 0.2.0
+version: 0.2.1
 author: td1336065617
 repo: https://github.com/td1336065617/astrbot_plugin_msg_history
 astrbot_version: ">=4.13.0"
