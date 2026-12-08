@@ -8,6 +8,13 @@
 
 > ✨ 首个版本：入站消息落库 + 5 个 agent 查询工具 + WebUI 管理页。
 
+### 🚀 线上部署验证（AstrBot 4.29.3，真实宿主）
+- 加载成功：`Loading plugin msg_history ...` → `Plugin msg_history (0.1.0)`，无 Traceback。
+- 5 个工具全部注册：`history_recent` / `history_search` / `history_by_sender` / `image_recall` / `image_find_similar`。
+- 宿主识别 `_conf_schema.json` 并生成 `msg_history_config.json`（6 个键与实际默认值一致）。
+- 端到端：文本落库、图片生成 512x384 缩略图并落盘、真 `astrbot` 组件类同样被识别。
+- 真实群消息已验证入库（`platform=爱莉希雅 / GroupMessage`）。
+
 ### ✨ 新增
 - **入站落库**：文本、图片、语音都记；图片在**收到当下**取字节（官方通道给的是会过期的 CDN 链接，事后再取不可能）。
 - **图片分层存储**：长边 512 的 WebP 缩略图（约 30KB）+ sha256 精确去重 + pHash 相似去重；原图默认不存。
