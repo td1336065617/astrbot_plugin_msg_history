@@ -4,6 +4,35 @@
 
 ---
 
+## [0.2.2] - 2026-12-08
+
+> 审计：audit-recall · 可发布（本次仅补生产验证记录，无代码改动）
+
+> 📝 补充生产环境真实调用验证（AstrBot 4.29.3，真实群聊）。
+
+### ✅ 生产验证（真实对话，非模拟）
+agent 在一次真实请求里连续调用了四个工具，全部返回 `ok`：
+
+| 工具 | 参数 | 结果 |
+|---|---|---|
+| `history_recent` | `limit=50` | ok，50 条 |
+| `history_by_sender` | `days=3, limit=50, sender=道` | ok，11 条 |
+| `history_search` | 关键词检索 | ok 3 条；另一次 `not_found`（确无匹配，正确拒绝） |
+| `image_recall` | `msg_id=547` | **ok，`sent:true`，607×1080** —— 图片真的发进了群 |
+
+`msg_history.*` 的 ERROR / Traceback 计数 **0**。
+
+### 🔍 观察
+- **agent 会同时使用宿主的 `get_group_message_history` 和本插件工具**，两者不冲突。
+  但宿主那个返回 `id,time,role,sender,text` 表头、无有效行——它只覆盖机器人自己推送的消息；
+  本插件返回 `#id [时间] 昵称: 内容`，有真实内容。这正是本插件存在的理由。
+- `image_recall` 发出的是 **607×1080** 的缩略图（0.2.1 把长边从 512 提到 1080 的直接效果）；
+  若仍为 512，同一张图只有 288×512，群里文字基本不可读。
+
+### 📌 宿主行为备忘（非缺陷）
+- 宿主的 `register_llm_tool` **不生成 `required` 字段**（`star_handler.py:662-671` 只写 type/name/description），
+  所以所有工具的 `required` 都是 `None`。各工具已对空参数返回 `invalid_argument`，实测有效。
+
 ## [0.2.1] - 2026-12-08
 
 > 审计：audit-recall · 可发布（0 严重；3 项一般已全部修完，5 条变异回退即红）

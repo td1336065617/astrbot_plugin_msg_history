@@ -24,7 +24,7 @@ import image_proc
 from history_store import HistoryStore
 
 PLUGIN_NAME = "msg_history"
-VERSION = "0.2.1"
+VERSION = "0.2.2"
 
 DEFAULTS = {
     "retention_days": 180,
