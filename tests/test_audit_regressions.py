@@ -28,7 +28,12 @@ def test_plugin_imports_without_dir_on_sys_path():
         [sys.executable, "-c", script], capture_output=True, text=True
     )
     assert result.returncode == 0, result.stderr[-800:]
-    assert "0.1.0" in result.stdout
+    # 不能写死版本号，否则每次发版这条用例都会假失败（本用例第一次跑就撞上 0.2.0）
+    import re as _re
+
+    declared = _re.search(r'VERSION = "([^"]+)"', (ROOT / "main.py").read_text(encoding="utf-8"))
+    assert declared, "main.py 缺 VERSION"
+    assert declared.group(1) in result.stdout
 
 
 def test_phash_folding_roundtrip_and_similarity(tmp_path):

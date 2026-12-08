@@ -11,6 +11,7 @@ from typing import List, Optional
 import astrbot.api.message_components as Comp
 from astrbot.api import logger
 from astrbot.api.event import AstrMessageEvent, filter
+from astrbot.api.event import MessageChain
 from astrbot.api.star import Context, Star
 
 # 宿主以 `data.plugins.<dir>.main` 的包路径导入本插件，插件目录不在 sys.path，
@@ -23,7 +24,7 @@ import image_proc
 from history_store import HistoryStore
 
 PLUGIN_NAME = "msg_history"
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 
 DEFAULTS = {
     "retention_days": 180,
@@ -361,10 +362,14 @@ class MsgHistoryPlugin(Star):
 
     @filter.llm_tool(name="image_recall")
     async def image_recall(self, event: AstrMessageEvent, **kwargs) -> str:
-        """取回历史里某张图片的缩略图路径（可重新发送）。
+        """把历史里的某张图片重新发到当前会话（也可以只取路径）。
+
+        何时使用：用户说"把刚才那张图再发一次"、"那张梗图呢"。
+        send 默认 true，会把缩略图直接发出去；只想拿路径核对时传 send=false。
 
         Args:
             msg_id(number): 必填，历史消息 id（history_recent 里显示的 #N）。
+            send(bool): 可选，是否直接把图片发出去，默认 true。
         """
         blocked = self._guard(event)
         if blocked:
@@ -386,12 +391,38 @@ class MsgHistoryPlugin(Star):
         asset = self.store.asset_of(row["asset_id"]) if row.get("asset_id") else None
         if not asset or not Path(asset["thumb_path"]).is_file():
             return self._fail("not_found", "缩略图已不存在")
+        width = asset["width"]
+        height = asset["height"]
+        thumb = asset["thumb_path"]
+
+        want_send = (kwargs or {}).get("send", True)
+        if isinstance(want_send, str):
+            want_send = want_send.strip().lower() not in ("false", "0", "no", "")
+        if not want_send:
+            return self._ok({
+                "msg_id": msg_id,
+                "thumb_path": thumb,
+                "width": width,
+                "height": height,
+                "sent": False,
+            })
+
+        try:
+            await event.send(
+                MessageChain([Comp.Image.fromFileSystem(thumb)])
+            )
+        except Exception as exc:
+            logger.warning("[msg_history] 重发图片失败：%s", exc)
+            return self._fail(
+                "send_failed",
+                "图片已找到但发送失败（%s）；路径：%s" % (exc, thumb),
+            )
+
         return self._ok({
             "msg_id": msg_id,
-            "thumb_path": asset["thumb_path"],
-            "width": asset["width"],
-            "height": asset["height"],
-            "note": "如需发送该图，把 thumb_path 交给发送接口",
+            "sent": True,
+            "width": width,
+            "height": height,
         })
 
     @filter.llm_tool(name="image_find_similar")

@@ -154,10 +154,22 @@ def test_image_recall_and_similar(tmp_path):
     asyncio.run(plugin.on_message(FakeEvent("", chain=[comp], umo="p:GroupMessage:g1")))
     row = plugin.store.recent("p:GroupMessage:g1")[0]
 
-    recall = _payload(asyncio.run(plugin.image_recall(
-        FakeEvent(umo="p:GroupMessage:g1"), msg_id=row["id"])))
+    # 默认直接发送：拿到 ok 且真的调用了 event.send
+    ev = FakeEvent(umo="p:GroupMessage:g1")
+    recall = _payload(asyncio.run(plugin.image_recall(ev, msg_id=row["id"])))
     assert recall["ok"] is True
-    assert Path(recall["data"]["thumb_path"]).is_file()
+    assert recall["data"]["sent"] is True
+    assert len(ev.sent) == 1, "默认应把图片发出去"
+    assert len(ev.sent[0].chain) == 1
+
+    # send=False 时只回路径，不发送
+    ev2 = FakeEvent(umo="p:GroupMessage:g1")
+    only_path = _payload(asyncio.run(
+        plugin.image_recall(ev2, msg_id=row["id"], send=False)))
+    assert only_path["ok"] is True
+    assert only_path["data"]["sent"] is False
+    assert Path(only_path["data"]["thumb_path"]).is_file()
+    assert ev2.sent == []
 
     similar = _payload(asyncio.run(plugin.image_find_similar(
         FakeEvent(umo="p:GroupMessage:g1"), msg_id=row["id"])))
@@ -200,4 +212,43 @@ def test_oversized_image_is_rejected(tmp_path):
     row = rows[0]
     assert row["unrecoverable"] == 1
     assert "上限" in row["text"]
+    plugin.store.close()
+
+
+def test_image_recall_reports_send_failure(tmp_path):
+    """发送失败要如实回报 send_failed，而不是假装成功。"""
+    plugin = make_plugin(tmp_path)
+
+    data = _png(seed=11)
+    comp = _img_comp(tmp_path, "f.png", data)
+    asyncio.run(plugin.on_message(FakeEvent("", chain=[comp], umo="p:GroupMessage:g1")))
+    row = plugin.store.recent("p:GroupMessage:g1")[0]
+
+    class BrokenEvent(FakeEvent):
+        async def send(self, chain):
+            raise RuntimeError("平台拒绝发送")
+
+    result = _payload(asyncio.run(plugin.image_recall(
+        BrokenEvent(umo="p:GroupMessage:g1"), msg_id=row["id"])))
+
+    assert result["ok"] is False
+    assert result["error"]["code"] == "send_failed"
+    assert "平台拒绝发送" in result["error"]["message"]
+    plugin.store.close()
+
+
+def test_image_recall_send_string_false_is_parsed(tmp_path):
+    """模型常把布尔值写成字符串，send="false" 不能当成 true。"""
+    plugin = make_plugin(tmp_path)
+
+    comp = _img_comp(tmp_path, "s.png", _png(seed=13))
+    asyncio.run(plugin.on_message(FakeEvent("", chain=[comp], umo="p:GroupMessage:g1")))
+    row = plugin.store.recent("p:GroupMessage:g1")[0]
+
+    ev = FakeEvent(umo="p:GroupMessage:g1")
+    result = _payload(asyncio.run(
+        plugin.image_recall(ev, msg_id=row["id"], send="false")))
+
+    assert result["data"]["sent"] is False
+    assert ev.sent == []
     plugin.store.close()

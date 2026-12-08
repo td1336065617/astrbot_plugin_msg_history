@@ -40,6 +40,10 @@ def _install_astrbot_stubs() -> None:
         async def convert_to_file_path(self):
             return getattr(self, "file", "")
 
+        @staticmethod
+        def fromFileSystem(path, **_):
+            return Image(file=str(path), path=str(path))
+
     class Record(_Comp):
         async def convert_to_file_path(self):
             return getattr(self, "file", "")
@@ -61,6 +65,12 @@ def _install_astrbot_stubs() -> None:
             return lambda fn: fn
 
     event_mod.AstrMessageEvent = AstrMessageEvent
+
+    class MessageChain:
+        def __init__(self, chain=None):
+            self.chain = list(chain or [])
+
+    event_mod.MessageChain = MessageChain
     event_mod.filter = _Filter()
 
     class _Bit:
@@ -104,6 +114,10 @@ class FakeEvent:
         self._name = name
         self._group = group
         self._platform = platform
+        self.sent = []
+
+    async def send(self, chain):
+        self.sent.append(chain)
 
     def get_sender_id(self):
         return self._sender
